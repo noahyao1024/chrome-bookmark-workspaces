@@ -1,11 +1,12 @@
-Bookmark Workspaces v0.2.0 adds an optional native Control-Tab preview switcher for macOS.
+Bookmark Workspaces v0.3.0 makes bookmark-associated tabs recognizable and app-entry actions clearer.
 
-- Tap Control-Tab to return to the previous tab; hold Control to preview recent tabs, cycle with Tab/Shift-Tab, release to confirm, or Escape to cancel.
-- Show up to five preview cards at once while cycling the current window's MRU order. The order stays frozen during the gesture.
-- Capture only actually viewed pages, verify the focused window and current webpage, and crop out browser toolbars. Keep at most 20 thumbnails in memory; unvisited or unverifiable pages use title placeholders.
-- Select existing tabs only, rechecking tab ID, URL, focused window and the original active tab. No new tabs or cross-window moves are performed.
-- Keep the existing Alfred search order, history cap, bookmark names, grouping and recent-tab extension command.
+- Add green tab icons with gold badges: filled stars for directly saved pages, outlined stars for associated bookmark views.
+- Show the saved entry name with the current page title as context. Content-title queries can retain the page title with a named bookmark association.
+- Avoid showing an ordinary tab and its app-entry alias twice for the same query. Preserve separate exact saved-page and historical-link actions.
+- Show existing-tab counts on saved app entries and use a verified remembered/recent tab hint for Return. Preserve original copy and explicit new-tab URLs.
+- Re-resolve stale favorite hints within their configured scope; continue blocking ambiguous or excluded targets instead of opening duplicates.
+- Refresh entry hints on tab activation and window focus changes.
 
-The helper is optional and must be installed separately. It needs Accessibility, Input Monitoring and Screen Recording permissions, independent of the diagnostics app. It captures no audio and saves no page screenshots. The macOS bundle includes an Apple Silicon/Intel helper executable and source installer.
+App-entry associations remain opt-in and profile scoped. Public defaults contain no personal entry rules. Bookmark names, saved URLs, history limits and shortcut bindings are unchanged.
 
-No personal configuration, bookmark data or runtime images are included. macOS binaries are ad-hoc signed and are not Apple-notarized; source-build instructions remain available in the README.
+macOS binaries are ad-hoc signed and are not Apple-notarized. Follow the README's source-build instructions if Gatekeeper blocks a downloaded executable.

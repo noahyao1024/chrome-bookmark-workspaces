@@ -117,7 +117,8 @@ test('entry aliases require profile-scoped hints that agree with live IDs and fu
   const policy={id:'project-work',url:b.url},hint={entryId:policy.id,entryURL:b.url,url:t.url,tabId:t.tabId,windowId:t.windowId,bound:true};
   const options={indexMode:true,entryPolicies:[policy],entryTargets:[hint]};
   const rows=api.items([b],[t],'project work',true,options);
-  assert.equal(rows.length,2);assert.equal(rows[0]._source,'opened-related');
+  assert.equal(rows.length,3);assert.equal(rows[0]._source,'opened-related');
+  assert.deepEqual(rows.find(row=>row._source==='opened')._relatedBookmarks,[b.title]);
   const payload=JSON.parse(rows[0].arg);assert.equal(payload.tabId,t.tabId);assert.equal(payload.entryURL,b.url);
   assert.equal(payload.url,t.url);assert.equal(rows[0].mods.ctrl.arg,t.url);
   assert.equal(JSON.parse(rows[0].mods.cmd.arg).forceNew,true);

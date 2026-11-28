@@ -227,7 +227,7 @@ class LauncherTests(unittest.TestCase):
         ]}))
         rows=self.rows('dashboard shortcut')
         self.assertEqual(len(rows),3)
-        self.assertEqual(rows[0]['icon']['path'],'result-icons/opened.png')
+        self.assertEqual(rows[0]['icon']['path'],'result-icons/opened-related.png')
         self.assertEqual(json.loads(rows[0]['arg'])['url'],current)
         self.assertEqual(json.loads(rows[0]['arg'])['tabId'],'20')
         self.assertEqual(json.loads(rows[1]['arg'])['url'],saved)
@@ -257,7 +257,61 @@ class LauncherTests(unittest.TestCase):
         rows=self.rows('metrics')
         self.assertNotIn('match',rows[0])
         self.assertNotIn('_aliases',rows[0])
+        self.assertNotIn('_tabKey',rows[0])
+        self.assertNotIn('_relatedBookmarks',rows[0])
         self.assertEqual(json.loads(rows[0]['arg']),self.payload)
+
+    def affinity_index(self, deep_saved=False):
+        home='https://assistant.example.test/app?pli=1'
+        tabs=[{'url':'https://assistant.example.test/app/a?pli=1','title':'Travel notes','tabId':'20','windowId':'10'},
+              {'url':'https://assistant.example.test/app/b?pli=1','title':'Research outline','tabId':'21','windowId':'10'}]
+        books=[{'title':'assistant','url':home,'path':'Bookmarks bar'}]
+        if deep_saved:books.append({'title':'Saved research','url':tabs[1]['url'],'path':'Work'})
+        options={'indexMode':True,'entryPolicies':[{'id':'assistant-home','url':home}],
+                 'entryTargets':[{'entryId':'assistant-home','entryURL':home,'url':tab['url'],'tabId':tab['tabId'],'windowId':tab['windowId'],'lastAccessed':i+100} for i,tab in enumerate(tabs)]}
+        script="const a=require('./alias-core.js');let s='';process.stdin.on('data',c=>s+=c).on('end',()=>{const d=JSON.parse(s);console.log(JSON.stringify({items:a.items(d.books,d.tabs,'',true,d.options)}));});"
+        self.index.write_text(subprocess.check_output(['node','-e',script],input=json.dumps({'books':books,'tabs':tabs,'options':options}),text=True,cwd=ROOT))
+        return home,tabs
+
+    def test_favorite_query_shows_one_badged_result_per_associated_tab_and_a_reuse_entry(self):
+        home,tabs=self.affinity_index()
+        rows=self.rows('assistant')
+        opened=[r for r in rows if r.get('variables',{}).get('chrome_result_type','').startswith('opened')]
+        self.assertEqual(len(opened),2)
+        self.assertEqual([json.loads(r['arg'])['tabId'] for r in opened],['21','20'])
+        for row in opened:
+            self.assertEqual(row['title'],'assistant')
+            self.assertIn('关联收藏',row['subtitle'])
+            self.assertEqual(row['icon']['path'],'result-icons/opened-related.png')
+            page=next(t for t in tabs if t['tabId']==json.loads(row['arg'])['tabId'])
+            self.assertIn(page['title'],row['subtitle'])
+            self.assertEqual(row['mods']['ctrl']['arg'],page['url'])
+            self.assertEqual(json.loads(row['mods']['cmd']['arg'])['url'],page['url'])
+        saved=next(r for r in rows if r.get('variables',{}).get('chrome_result_type')=='bookmark')
+        payload=json.loads(saved['arg']);self.assertEqual(payload['url'],home);self.assertEqual(payload['tabId'],'21');self.assertTrue(payload['entryHint'])
+        self.assertIn('已打开 2 个标签',saved['subtitle']);self.assertIn('返回已有页面',saved['subtitle'])
+        self.assertEqual(saved['mods']['ctrl']['arg'],home);self.assertEqual(json.loads(saved['mods']['cmd']['arg'])['url'],home)
+
+    def test_page_or_historical_title_queries_keep_exact_actions_and_show_the_favorite_relation(self):
+        _,tabs=self.affinity_index()
+        history=self.history([(tabs[1]['url'],'Earlier discussion',100,0)])
+        for query in ['Research outline','Earlier discussion']:
+            rows=self.rows(query,history)
+            self.assertEqual(len(rows),2)
+            self.assertEqual(rows[0]['title'],'Research outline')
+            self.assertIn('关联收藏：assistant',rows[0]['subtitle'])
+            self.assertEqual(rows[0]['icon']['path'],'result-icons/opened-related.png')
+            payload=json.loads(rows[0]['arg']);self.assertNotIn('entryId',payload);self.assertEqual(payload['url'],tabs[1]['url'])
+
+    def test_exact_saved_pages_remain_distinct_from_app_entry_actions(self):
+        _,tabs=self.affinity_index(deep_saved=True)
+        rows=self.rows('research')
+        exact=next(r for r in rows if r.get('variables',{}).get('chrome_result_type')=='opened-bookmark')
+        self.assertEqual(exact['title'],'Saved research')
+        self.assertEqual(exact['icon']['path'],'result-icons/opened-bookmark.png')
+        self.assertNotIn('entryId',json.loads(exact['arg']))
+        self.assertEqual(json.loads(exact['arg'])['url'],tabs[1]['url'])
+        self.assertTrue(any(json.loads(r.get('arg','{}')).get('entryId')=='assistant-home' for r in rows))
 
     def test_type_order_precedes_relevance_and_keeps_short_titles_and_actions(self):
         sources = [('bookmark', 'report', False), ('opened', 'Page title', False),

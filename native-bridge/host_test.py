@@ -51,6 +51,15 @@ class HostTests(unittest.TestCase):
         session.send=lambda obj:session.receive({'type':'result','id':obj['id'],'result':{'kind':'focused','tabId':'99'}})
         self.assertEqual(session.focus({'tabId':'10'})['reason'],'invalid_ack')
 
+    def test_only_favorite_entry_hints_can_acknowledge_a_re_resolved_focus(self):
+        base={'version':1,'url':'https://example.test/app','entryURL':'https://example.test/app','entryId':'app','entryHint':True,'tabId':'10'}
+        for payload,request,expected in [(base,'focus','focused'),(base,'recent_focus','failed'),
+            ({**base,'entryHint':False},'focus','failed'),({**base,'url':base['url']+'/specific'},'focus','failed')]:
+            session=Session(io.BytesIO());session.ready=True
+            session.send=lambda obj:session.receive({'type':'result','id':obj['id'],'result':{'kind':'focused','tabId':'11','matchType':'entry-unique'}})
+            self.assertEqual(session.focus(payload,request_type=request)['kind'],expected)
+
+
     def test_disconnected_request_wakes_waiter_without_automatic_retry(self):
         session=Session(io.BytesIO());session.ready=True
         session.send=lambda obj:session.disconnect()

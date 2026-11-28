@@ -112,7 +112,8 @@ export function createEntryReuse(api, configured) {
     if (!rule || payload.entryURL !== rule.url ||
         (payload.url !== rule.url && (payload.tabId == null || !withinScope(rule, payload.url)))) return miss('invalid_entry');
     const target = (tab, matchType) => ({kind: 'target', tab, rule, matchType});
-    if (payload.tabId != null) {
+    const softHint = payload.entryHint === true && payload.url === rule.url;
+    if (payload.tabId != null && !softHint) {
       try {
         const tab = await api.tabs.get(Number(payload.tabId));
         return matches(rule, tab) ? target(tab, 'entry-selected') : miss('entry_scope_changed');
@@ -126,6 +127,14 @@ export function createEntryReuse(api, configured) {
         if (knownLoading(rule, tab)) return {kind: 'failed', reason: 'entry_loading', allowFallback: false};
       } catch { /* Expired browser-session tab ID. */ }
       bindings.delete(rule.id);await persist();
+    }
+    // A favorite's cached hint must not overwrite a newer explicit selection.
+    if (payload.tabId != null && softHint) {
+      try {
+        const tab = await api.tabs.get(Number(payload.tabId));
+        if (matches(rule, tab)) return target(tab, 'entry-selected');
+        if (knownLoading(rule, tab)) return {kind: 'failed', reason: 'entry_loading', allowFallback: false};
+      } catch { /* Re-resolve a closed favorite hint within the same scope. */ }
     }
     const allTabs = await candidates();
     const tabs = allTabs.filter(tab => matches(rule, tab));
@@ -148,7 +157,8 @@ export function createEntryReuse(api, configured) {
         bindings.delete(rule.id);changed = true;
       }
       for (const tab of matchesHere) result.push({entryId: rule.id, entryURL: rule.url, tabId: String(tab.id),
-        windowId: String(tab.windowId), url: liveURL(tab), bound: bindings.get(rule.id) === tab.id});
+        windowId: String(tab.windowId), url: liveURL(tab), bound: bindings.get(rule.id) === tab.id,
+        lastAccessed: tab.lastAccessed || 0});
     }
     if (changed) await persist();
     return result;

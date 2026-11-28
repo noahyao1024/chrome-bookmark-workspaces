@@ -29,3 +29,15 @@ test('tab and bookmark events rebuild results without a new search invocation',a
     assert.equal(values.at(-1).items[0]._source,'opened');assert.equal(values.at(-1).items[0].title,'New');
   } finally {index.stop();}
 });
+
+test('activation refreshes the preferred existing entry without waiting for the repair timer',async()=>{
+  const home='https://assistant.example.test/app',activated=event(),values=[];
+  const books=[{id:'0',children:[{id:'1',title:'Bookmarks bar',children:[{id:'2',title:'assistant',url:home}]}]}];
+  const tabs=[{id:10,index:0,url:home+'/a',title:'First',lastAccessed:100},{id:11,index:1,url:home+'/b',title:'Second',lastAccessed:200}];
+  const api={bookmarks:{getTree:async()=>books},tabs:{onActivated:activated},windows:{getAll:async()=>[{id:7,tabs}]}};
+  const entries={targets:async()=>tabs.map(t=>({entryId:'assistant',entryURL:home,url:t.url,tabId:String(t.id),windowId:'7',lastAccessed:t.lastAccessed}))};
+  const index=createSearchIndex(api,entries,{profile:'Default',entries:[{id:'assistant',url:home}]},value=>values.push(value));
+  const preferred=()=>JSON.parse(values.at(-1).items.find(row=>row._source==='bookmark').arg).tabId;
+  try {await index.configure([]);assert.equal(preferred(),'11');tabs[0].lastAccessed=300;activated.fire({tabId:10,windowId:7});await index.refresh();assert.equal(preferred(),'10');}
+  finally {index.stop();}
+});

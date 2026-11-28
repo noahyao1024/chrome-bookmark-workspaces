@@ -390,6 +390,7 @@ func styledResult(_ original: Row) -> Row {
         return row
     }
     let source = resultSource(row)
+    let relatedBookmarks = row["_relatedBookmarks"] as? [String] ?? []
     if row["_archived"] as? Bool == true {
         row["subtitle"] = (row["subtitle"] as? String ?? "").replacingOccurrences(of: "书签 · ↩ 打开", with: "归档 · ↩ 打开")
     }
@@ -399,11 +400,18 @@ func styledResult(_ original: Row) -> Row {
     row.removeValue(forKey: "_source")
     row.removeValue(forKey: "_entry")
     row.removeValue(forKey: "_archived")
+    row.removeValue(forKey: "_tabKey")
+    row.removeValue(forKey: "_relatedBookmarks")
     let opened = source.hasPrefix("opened")
-    row["icon"] = ["path": "result-icons/" + (opened ? "opened" : source) + ".png"]
+    let icon = source == "opened-bookmark" ? "opened-bookmark" :
+        (source == "opened-related" || !relatedBookmarks.isEmpty ? "opened-related" : (opened ? "opened" : source))
+    row["icon"] = ["path": "result-icons/" + icon + ".png"]
     row["variables"] = ["chrome_result_type": source]
     if source == "opened-bookmark" {
         row["subtitle"] = (row["subtitle"] as? String ?? "").replacingOccurrences(of: "已打开 · ↩ 切换", with: "已打开 · 已收藏 · ↩ 切换")
+    } else if source == "opened-related" || !relatedBookmarks.isEmpty {
+        let relation = source == "opened-related" ? "关联收藏" : "关联收藏：" + relatedBookmarks[0]
+        row["subtitle"] = (row["subtitle"] as? String ?? "").replacingOccurrences(of: "已打开 · ↩ 切换", with: "已打开 · " + relation + " · ↩ 切换")
     }
     return row
 }
@@ -433,7 +441,7 @@ func results(_ index: Row, query: String, history: URL? = nil) throws -> [Row] {
             addressURL != nil && (row["text"] as? Row)?["copy"] as? String == addressURL
     }
     var displayedHistory = 0
-    var rows = candidates.enumerated().compactMap { offset, row -> (offset: Int, group: ResultGroup, score: Int, row: Row)? in
+    let ranked = candidates.enumerated().compactMap { offset, row -> (offset: Int, group: ResultGroup, score: Int, row: Row)? in
         let group = resultGroup(row)
         if input.isEmpty && group == .history { return nil }
         let text = row["match"] as? String ?? normalized(row["title"] as? String ?? "")
@@ -463,7 +471,28 @@ func results(_ index: Row, query: String, history: URL? = nil) throws -> [Row] {
         let aa = a.row["_archived"] as? Bool == true, ba = b.row["_archived"] as? Bool == true
         if aa != ba { return !aa }
         return a.score == b.score ? a.offset < b.offset : a.score < b.score
-    }.filter { result in
+    }
+    // An app-entry alias and its ordinary live tab are two ways to find one
+    // page. Show the one matching the query best; exact saved deep links remain
+    // separate actions, and historical titles keep their exact page action.
+    var plain: [String: (offset: Int, score: Int)] = [:]
+    var entries: [String: [(offset: Int, score: Int)]] = [:]
+    for result in ranked {
+        guard let key = result.row["_tabKey"] as? String else { continue }
+        let source = resultSource(result.row)
+        if source == "opened", !(result.row["_relatedBookmarks"] as? [String] ?? []).isEmpty {
+            plain[key] = (result.offset, result.score)
+        } else if source == "opened-related", result.row["_entry"] as? Bool == true {
+            entries[key, default: []].append((result.offset, result.score))
+        }
+    }
+    var suppressed = Set<Int>()
+    for (key, page) in plain {
+        guard let aliases = entries[key], let best = aliases.map({ $0.score }).min() else { continue }
+        if page.score < best { aliases.forEach { suppressed.insert($0.offset) } }
+        else { suppressed.insert(page.offset) }
+    }
+    var rows = ranked.filter { !suppressed.contains($0.offset) }.filter { result in
         // Remove an exact duplicate of the address/search action before the
         // history cap, so it cannot consume one of the five history slots.
         if (numericSearch || result.group == .history) && matchesAddress(result.row) { return false }
@@ -523,7 +552,7 @@ func run() throws {
         let session = UUID(uuidString: supplied) == nil ? UUID().uuidString : supplied
         let path = cache.appendingPathComponent(session)
         if !fm.fileExists(atPath: path.path) {
-            var saved = native; saved["_historyVersion"] = 1; saved["_presentationVersion"] = 11
+            var saved = native; saved["_historyVersion"] = 1; saved["_presentationVersion"] = 12
             try JSONSerialization.data(withJSONObject: saved).write(to: path, options: [.atomic])
             try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path.path)
             for old in (try? fm.contentsOfDirectory(at: cache, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] {
@@ -578,7 +607,7 @@ func run() throws {
        Date().timeIntervalSince(modified) < 600 {
         index = try? readIndex(path)
         if index?["_historyVersion"] as? Int != 1 { index = nil }
-        if index?["_presentationVersion"] as? Int != 11 { index = nil }
+        if index?["_presentationVersion"] as? Int != 12 { index = nil }
     }
     searchPhases["cacheReadMs"] = (ProcessInfo.processInfo.systemUptime - cacheReadStarted) * 1000
     let cacheHit = index != nil
@@ -610,7 +639,7 @@ func run() throws {
               decoded["items"] is [Row] else { throw NSError(domain: "ChromeIndex", code: 2) }
         index = decoded
         index?["_historyVersion"] = 1
-        index?["_presentationVersion"] = 11
+        index?["_presentationVersion"] = 12
         if historyUnavailable { index?["_historyUnavailable"] = true }
         try JSONSerialization.data(withJSONObject: index!).write(to: URL(fileURLWithPath: path), options: [.atomic])
         try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)

@@ -168,14 +168,23 @@ var BookmarkWorkspaces = (function () {
       }
     });
     tabs.forEach(function (t) { if (t.url) entry(t.url).tabs.push(t); });
-    var entryPolicies = options.entryPolicies || [], entryTargets = options.entryTargets || [];
+    var entryPolicies = options.entryPolicies || [];
+    // A relationship needs the native profile's rule, saved entry URL, and live
+    // tab ID/window/URL to agree. Similar titles or hostnames are insufficient.
+    var entryTargets = (options.entryTargets || []).filter(function (target) {
+      return target && entryPolicies.some(function (p) { return p.id === target.entryId && p.url === target.entryURL; }) &&
+        groups.has(target.entryURL) && groups.get(target.entryURL).bookmarks.length > 0 &&
+        tabs.some(function (t) { return t.url === target.url && String(t.tabId) === String(target.tabId) && String(t.windowId) === String(target.windowId); });
+    }).sort(function (a, b) { return Number(!!b.bound) - Number(!!a.bound) || Number(b.lastAccessed || 0) - Number(a.lastAccessed || 0); });
+    var targetsByURL = new Map(), targetsByEntry = new Map();
+    entryTargets.forEach(function (target) {
+      if (!targetsByURL.has(target.url)) targetsByURL.set(target.url, []);
+      if (!targetsByEntry.has(target.entryId)) targetsByEntry.set(target.entryId, []);
+      targetsByURL.get(target.url).push(target);targetsByEntry.get(target.entryId).push(target);
+    });
     var results = [];
     groups.forEach(function (g) {
-      var links = entryTargets.filter(function (target) {
-        return target.url === g.url && target.entryURL === g.url && entryPolicies.some(function (p) { return p.id === target.entryId && p.url === target.entryURL; }) &&
-          bookmarks.some(function (b) { return b.url === target.entryURL; }) &&
-          g.tabs.some(function (t) { return String(t.tabId) === String(target.tabId) && String(t.windowId) === String(target.windowId); });
-      }).sort(function (a, b) { return Number(!!b.bound) - Number(!!a.bound); });
+      var links = (targetsByURL.get(g.url) || []).filter(function (target) { return target.entryURL === g.url; });
       var link = links[0];
       var related = g.tabs.length ? (dashboards.get(dashboardKey(g.url)) || []).filter(function (b) { return b.url !== g.url; }) : [];
       var saved = g.bookmarks.concat(related);
@@ -190,6 +199,16 @@ var BookmarkWorkspaces = (function () {
         return String(t.tabId) === String(link.tabId) && String(t.windowId) === String(link.windowId);
       }) : g.tabs[0];
       var title = bookmark ? bookmark.title : (tab.title || g.url);
+      var relationNames = [];
+      if (tab && !saved.length) {
+        (targetsByURL.get(g.url) || []).forEach(function (target) {
+          if (String(target.tabId) !== String(tab.tabId) || String(target.windowId) !== String(tab.windowId)) return;
+          groups.get(target.entryURL).bookmarks.forEach(function (b) {
+            if (b.title && relationNames.indexOf(b.title) < 0) relationNames.push(b.title);
+          });
+        });
+        if (relationNames.length) searchable += " " + normalized(relationNames.join(" "));
+      }
       var payload = { version: 1, url: g.url };
       if (tab) {
         payload.windowId = tab.windowId; payload.tabId = tab.tabId;
@@ -200,7 +219,13 @@ var BookmarkWorkspaces = (function () {
         payload.entryId = link ? link.entryId : entryPolicy.id;
         payload.entryURL = link ? link.entryURL : entryPolicy.url;
       }
+      var openEntries = entryPolicy ? (targetsByEntry.get(payload.entryId) || []) : [];
+      if (!tab && openEntries.length) {
+        payload.tabId = openEntries[0].tabId;payload.windowId = openEntries[0].windowId;
+        payload.entryHint = true;
+      }
       var state = tab ? "已打开 · ↩ 切换" : (tabsKnown ? "书签 · ↩ 打开" : "书签 · 标签状态未读取");
+      if (!tab && entryPolicy) state = openEntries.length ? "收藏入口 · 已打开 " + openEntries.length + " 个标签 · ↩ 返回已有页面" : "收藏入口 · ↩ 打开／复用";
       var region = dashboardKey(g.url) ? queryValue(g.url, "var-VRegion") : "";
       if (region) state += " · " + region;
       var detail = bookmark ? bookmark.path : (tab.windowName || "Chrome");
@@ -211,7 +236,7 @@ var BookmarkWorkspaces = (function () {
       searchable += context ? " " + normalized(context) : "";
       if (!tokens.every(function (token) { return searchable.indexOf(token) >= 0; })) return;
       var subtitle = state + (context ? " · " + context : "") + " · " + detail + (aliases.length ? " · 别名：" + aliases.join(" / ") : "");
-      if (link) subtitle += " · " + (tab.title || g.url);
+      if (link || (tab && related.length && !g.bookmarks.length)) subtitle += " · " + (tab.title || "当前页面");
       results.push({
         score: rank(title, query, tokens), archived: archived, opened: !!tab, entryBound: !!(link && link.bound), order: g.order,
         item: { title: title, subtitle: subtitle, arg: JSON.stringify(payload), valid: true,
@@ -219,11 +244,13 @@ var BookmarkWorkspaces = (function () {
           _archived: archived,
           _source: tab ? (g.bookmarks.length ? "opened-bookmark" : (related.length ? "opened-related" : "opened")) : "bookmark",
           _aliases: sorted.map(function (b) { return b.title; }),
+          _tabKey: tab && tab.tabId != null && tab.windowId != null ? JSON.stringify([String(tab.windowId), String(tab.tabId)]) : undefined,
+          _relatedBookmarks: relationNames.length ? relationNames : undefined,
           match: searchable + " " + searchable.replace(/[./?&=#:_-]+/g, " "),
           text: { copy: g.url, largetype: title + "\n" + g.url },
           mods: {
-            cmd: { valid: true, subtitle: "另开一个标签", arg: JSON.stringify(Object.assign({}, payload, { forceNew: true })) },
-            ctrl: { valid: true, subtitle: "复制完整网址", arg: g.url }
+            cmd: { valid: true, subtitle: !tab && entryPolicy ? "另开收藏入口" : "另开一个标签", arg: JSON.stringify(Object.assign({}, payload, { forceNew: true })) },
+            ctrl: { valid: true, subtitle: !tab && entryPolicy ? "复制收藏网址" : "复制完整网址", arg: g.url }
           }
         }
       });
@@ -231,7 +258,7 @@ var BookmarkWorkspaces = (function () {
     // Entry aliases are separate actions from exact deep-link bookmarks, even
     // when both currently point at the same live page.
     var addedEntries = new Set();
-    entryTargets.slice().sort(function (a, b) { return Number(!!b.bound) - Number(!!a.bound); }).forEach(function (target) {
+    entryTargets.forEach(function (target) {
       if (target.url === target.entryURL || !entryPolicies.some(function (p) { return p.id === target.entryId && p.url === target.entryURL; })) return;
       var identity = JSON.stringify([target.entryId, target.url]);
       if (addedEntries.has(identity)) return;
@@ -248,7 +275,9 @@ var BookmarkWorkspaces = (function () {
         row.mods.cmd.arg = JSON.stringify(Object.assign({}, payload, {forceNew: true}));
         row._source = "opened-related";
         row._entry = true;
-        row.subtitle += " · " + (tab.title || tab.url);
+        row.subtitle = "已打开 · ↩ 切换 · " + (tab.title || "当前页面");
+        row.mods.cmd.subtitle = "另开当前页面";
+        row.mods.ctrl.subtitle = "复制当前页面网址";
         results.push({score: rank(row.title, query, tokens), opened: true, entryBound: !!target.bound,
           order: groups.size + results.length, item: row});
       });

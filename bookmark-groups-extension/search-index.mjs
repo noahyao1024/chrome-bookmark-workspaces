@@ -45,10 +45,12 @@ export function createSearchIndex(api, entries, config, publish) {
     event.addListener(callback); listeners.push([event, callback]);
   }
   for (const key of ['onCreated','onRemoved','onMoved','onDetached','onAttached','onReplaced']) listen(api.tabs[key], () => invalidate());
+  listen(api.tabs.onActivated, () => invalidate());
   listen(api.tabs.onUpdated, (_, change) => {
     if (change.url !== undefined || change.title !== undefined || change.status === 'complete') invalidate();
   });
   for (const key of ['onCreated','onRemoved']) listen(api.windows[key], () => invalidate());
+  listen(api.windows.onFocusChanged, () => invalidate());
   for (const key of ['onCreated','onRemoved','onChanged','onMoved','onChildrenReordered','onImportEnded']) listen(api.bookmarks[key], () => invalidate(true));
   // Repair a missed event or a transient API error without trusting stale state forever.
   const heartbeat = setInterval(() => invalidate(true), 30000);

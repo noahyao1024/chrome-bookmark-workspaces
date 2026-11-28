@@ -171,7 +171,10 @@ class Session:
                 return {'kind': 'failed', 'reason': 'invalid_ack', 'allowFallback': False}
             if result.get('kind') == 'focused':
                 has_id = payload.get('tabId') is not None
-                expected = str(result.get('tabId')) == str(payload.get('tabId')) if has_id and request_type in ('focus', 'recent_focus') else (
+                entry_hint = (payload.get('entryHint') is True and isinstance(payload.get('entryId'), str)
+                              and isinstance(payload.get('entryURL'), str) and payload.get('url') == payload['entryURL'])
+                strict_id = has_id and (request_type == 'recent_focus' or (request_type == 'focus' and not entry_hint))
+                expected = str(result.get('tabId')) == str(payload.get('tabId')) if strict_id else (
                     str(result.get('tabId', '')).isdigit() and int(result['tabId']) > 0
                     and result.get('matchType') in ('id', 'resolved-url', 'gmail-mailbox', 'grafana-dashboard', 'entry-bound', 'entry-selected', 'entry-exact', 'entry-unique'))
                 if not expected:
