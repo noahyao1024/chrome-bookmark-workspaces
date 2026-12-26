@@ -17,7 +17,7 @@ function fake() {
 test('focuses the exact live ID and URL without creating a tab or group',async()=>{
   const f=fake(),r=await focusExisting(f.api,{version:1,tabId:'10',windowId:'999',url});
   assert.equal(r.kind,'focused');assert.equal(r.windowId,'2');assert.equal(r.tabId,'10');
-  assert.deepEqual(f.calls,['getTab','getWindow','select']);
+  assert.deepEqual(f.calls,['getTab','getWindow','getTab','select']);
 });
 test('different region URLs, incognito windows and missing tabs decline before selection',async()=>{
   for(const setup of [f=>{f.tab.url=url.replace('eu-west-2','SG');},f=>{f.tab.incognito=true;},f=>{f.win.type='popup';},f=>{f.api.tabs.get=async()=>{throw Error('closed');};}]){
@@ -112,4 +112,15 @@ test('an entry deadline that expires during resolution does not focus',async()=>
   f.api.tabs.query=async()=>{cancelled=true;return [{...f.tab}];};
   const r=await focusExisting(f.api,entryPayload,{entries:createEntryReuse(f.api,[entryRule]),cancelled:()=>cancelled});
   assert.equal(r.reason,'expired');assert.ok(!f.calls.includes('select'));
+});
+
+test('navigation or moving during window lookup/restoration stops selection without fallback',async()=>{
+  for (const stage of ['get','update']) for (const change of [f=>{f.tab.url='https://example.test/other';},f=>{f.tab.windowId=3;},f=>{f.tab.incognito=true;}]) {
+    const f=fake();
+    if(stage==='update') f.win.focused=false;
+    const original=f.api.windows[stage];
+    f.api.windows[stage]=async(...args)=>{const win=await original(...args);change(f);return win;};
+    const r=await focusExisting(f.api,{version:1,tabId:10,url});
+    assert.equal(r.kind,'failed');assert.equal(r.allowFallback,false);assert.ok(!f.calls.includes('select'));
+  }
 });

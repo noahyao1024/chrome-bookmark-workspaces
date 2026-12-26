@@ -28,6 +28,11 @@ export async function focusPreview(api, payload, control = {}) {
     const win = await api.windows.get(payload.windowId);
     if (!win.focused || win.type!=='normal' || win.incognito) return fail('not_focused');
     if (expired()) return fail('expired');
+    const live = await api.tabs.get(payload.tabId);
+    if (live.incognito || live.windowId !== payload.windowId || (live.pendingUrl || live.url || '') !== payload.url) return fail('tab_changed');
+    const origin = await api.tabs.get(payload.originTabId);
+    if (!origin.active || origin.incognito || origin.windowId !== payload.windowId) return fail('current_changed');
+    if (expired()) return fail('expired');
     const selected = await api.tabs.update(tab.id,{active:true});
     if (selected.windowId!==win.id || selected.id!==tab.id) return fail('moved_during_selection');
     if (selected.groupId>=0) {

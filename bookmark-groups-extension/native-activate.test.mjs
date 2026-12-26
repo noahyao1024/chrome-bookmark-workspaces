@@ -62,3 +62,24 @@ test('ambiguous app entries and changed workspace hints never silently create a 
   const r=await activate(f.api,{version:1,url:rule.url,entryId:'team',entryURL:rule.url,tabId:'10'},{entries});
   assert.equal(r.allowFallback,false);assert.deepEqual(f.calls,[]);
 });
+
+test('ordinary bookmarks wait for their own URL-less creation and allow explicit new tabs',async()=>{
+  const f=fixture(),entries=createEntryReuse(f.api,[]);
+  const create=f.api.tabs.create;
+  f.api.tabs.create=async p=>{const t=await create(p);delete f.tabs.at(-1).pendingUrl;delete t.pendingUrl;return t;};
+  assert.equal((await activate(f.api,{version:1,url},{entries})).kind,'opened');
+  const next=await activate(f.api,{version:1,url},{entries});
+  assert.equal(next.reason,'tab_loading');assert.equal(next.allowFallback,false);assert.equal(f.tabs.length,1);
+  assert.equal((await activate(f.api,{version:1,url:url+'other'},{entries})).kind,'opened');
+  assert.equal((await activate(f.api,{version:1,url,forceNew:true},{entries})).kind,'opened');
+  f.tabs[0].url=url;
+  assert.equal((await activate(f.api,{version:1,url},{entries})).kind,'focused');
+});
+test('closed or navigated URL-less creations do not suppress a new bookmark request',async()=>{
+  for(const change of [f=>{f.tabs.length=0;},f=>{f.tabs[0].pendingUrl='https://example.test/other';}]) {
+    const f=fixture(),entries=createEntryReuse(f.api,[]);
+    await activate(f.api,{version:1,url},{entries});delete f.tabs[0].pendingUrl;
+    change(f);
+    assert.equal((await activate(f.api,{version:1,url},{entries})).kind,'opened');
+  }
+});

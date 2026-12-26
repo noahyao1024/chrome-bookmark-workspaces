@@ -76,6 +76,21 @@ export async function focusExisting(api, payload, control = {}) {
       phases.foregroundMs = performance.now() - mark;
     }
     if (expired()) return failed('expired');
+    // Window lookup/restoration can yield while the target navigates or moves.
+    let live;
+    try { live = await api.tabs.get(tabId); } catch { return failed('missing_tab'); }
+    if (expired()) return failed('expired');
+    if (live.incognito || live.windowId !== win.id) return failed('url_or_profile_changed');
+    if (entry) {
+      if (!control.entries.matches(entry.rule, live)) {
+        await control.entries.forgetTab(tabId);
+        return failed('entry_scope_changed');
+      }
+    } else {
+      const checked = aliases.decide(payload, [{...live, url: liveURL(live), tabId: String(live.id)}],
+        {allowMailboxReuse: matchType === 'gmail-mailbox', allowGrafanaReuse: true});
+      if (checked.kind !== 'focus') return failed('url_or_profile_changed');
+    }
     mark = performance.now();
     progress('select_tab');
     const selected = await api.tabs.update(tabId, {active: true});
