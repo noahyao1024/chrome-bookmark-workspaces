@@ -102,6 +102,7 @@ python3 -m unittest discover -s tests
 
 # macOS
 python3 build_launcher.py --universal
+python3 tab-switcher/install.py --build-only --universal
 python3 launcher.test.py
 python3 native-launcher.test.py
 python3 timing/wire_test.py

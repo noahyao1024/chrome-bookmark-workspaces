@@ -89,6 +89,7 @@ class Session:
         self.version = 1
         self.index = None
         self.index_wire = None
+        self.index_chunks = None
         self.alias_signature = None
 
     def configure_search(self):
@@ -130,10 +131,37 @@ class Session:
         if obj.get('type') == 'search_index':
             index = obj.get('index', {})
             if self.ready and index.get('profile') == PROFILE and isinstance(index.get('items'), list):
-                value = {**index, 'kind': 'index', 'receivedAt': int(time.time()*1000)}
-                wire = json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode()
-                self.index_wire = wire
-                self.index = value
+                self.index_chunks = None
+                self._commit_index(index)
+            return
+        if obj.get('type') == 'search_index_chunk':
+            if not self.ready:
+                return
+            transfer_id = obj.get('transferId')
+            seq = obj.get('seq')
+            total = obj.get('total')
+            items = obj.get('items')
+            if (not isinstance(transfer_id, str) or not transfer_id
+                    or type(seq) is not int or type(total) is not int
+                    or not (1 <= total <= 256 and 0 <= seq < total)
+                    or not isinstance(items, list)):
+                return
+            if self.index_chunks is None or self.index_chunks['id'] != transfer_id:
+                self.index_chunks = {'id': transfer_id, 'total': total, 'meta': None, 'parts': {}}
+            if self.index_chunks['total'] != total:
+                self.index_chunks = None
+                return
+            if seq == 0 and isinstance(obj.get('meta'), dict):
+                self.index_chunks['meta'] = obj['meta']
+            self.index_chunks['parts'][seq] = items
+            if len(self.index_chunks['parts']) == total and isinstance(self.index_chunks['meta'], dict):
+                meta = self.index_chunks['meta']
+                if meta.get('profile') == PROFILE:
+                    merged = []
+                    for i in range(total):
+                        merged.extend(self.index_chunks['parts'][i])
+                    self._commit_index({**meta, 'items': merged})
+                self.index_chunks = None
             return
         if obj.get('type') not in ('result', 'progress'):
             return
@@ -147,6 +175,12 @@ class Session:
                     return
                 job['result'] = obj.get('result', {})
                 job['done'].set()
+
+    def _commit_index(self, index):
+        value = {**index, 'kind': 'index', 'receivedAt': int(time.time() * 1000)}
+        wire = json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode()
+        self.index_wire = wire
+        self.index = value
 
     def focus(self, payload, timeout=0.8, expires_at=None, request_type='focus', timing_operation=None):
         if not self.ready:
@@ -323,7 +357,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except (ValueError, TypeError, json.JSONDecodeError):
             result = {'kind': 'miss', 'reason': 'invalid_request', 'allowFallback': True}
         kind = result.get('kind')
-        code = 200 if kind in ('focused', 'opened') else (422 if result.get('reason') in ('ambiguous_entry', 'entry_scope_constraints', 'entry_loading') else (409 if result.get('allowFallback') else 504))
+        code = 200 if kind in ('focused', 'opened') else (422 if result.get('reason') in ('ambiguous_entry', 'entry_scope_constraints', 'entry_loading', 'tab_loading') else (409 if result.get('allowFallback') else 504))
         log_record({'timeMs': int(time.time() * 1000), 'trace': trace, 'result': kind,
                     'reason': result.get('reason'), 'durationMs': round((time.perf_counter() - started) * 1000, 2),
                     'phases': result.get('phases', {}), 'navigationChanged': result.get('navigationChanged', False),

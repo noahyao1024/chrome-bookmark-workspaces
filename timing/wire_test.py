@@ -13,7 +13,7 @@ ROOT=pathlib.Path(__file__).parent
 class WireTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.build=tempfile.TemporaryDirectory(prefix='chrome-timing-wire-')
+        cls.build=tempfile.TemporaryDirectory(prefix='ctw-',dir='/tmp')
         library=pathlib.Path(cls.build.name)/'client.dylib'
         subprocess.run(['clang','-O2','-dynamiclib',str(ROOT/'client.c'),'-o',str(library)],check=True)
         cls.lib=ctypes.CDLL(str(library))

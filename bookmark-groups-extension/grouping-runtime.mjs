@@ -16,9 +16,27 @@ export async function scan(query = {}) {
   const results = await Promise.all(tabs.filter(tab => !tab.incognito && !tab.pinned && tab.groupId === -1).map(tab => organize(tab.id)));
   return {kind: 'groups_organized', results};
 }
+let refreshPending = false, refreshRunning = false, refreshTimer;
+async function runRefresh() {
+  refreshTimer = undefined;
+  if (refreshRunning) return;
+  refreshRunning = true;
+  try {
+    while (refreshPending) {
+      refreshPending = false;
+      indexPromise = undefined;
+      await scan();
+    }
+  } catch {}
+  finally {
+    refreshRunning = false;
+    if (refreshPending && !refreshTimer) refreshTimer = setTimeout(runRefresh, 10);
+  }
+}
 export function refreshIndex() {
   indexPromise = undefined;
-  scan().catch(() => {});
+  refreshPending = true;
+  if (!refreshRunning && !refreshTimer) refreshTimer = setTimeout(runRefresh, 10);
 }
 export async function groupingState() {
   const [index, tabs, groups] = await Promise.all([getGroupIndex(), chrome.tabs.query({windowType: 'normal'}), chrome.tabGroups.query({})]);

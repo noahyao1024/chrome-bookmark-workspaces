@@ -48,3 +48,11 @@ test('expiry and invalid or force-new requests never mutate the browser',async()
   }
   const f=fixture();assert.equal((await focusPreview(f.api,payload,{expiresAt:Date.now()-1})).reason,'expired');assert.deepEqual(f.calls,[]);
 });
+
+test('target navigation and origin changes during window lookup cancel selection',async()=>{
+  for(const change of [f=>{f.tabs[1].pendingUrl='https://example.test/other';},f=>{f.tabs[1].windowId=11;},f=>{f.tabs[0].active=false;}]) {
+    const f=fixture();f.api.windows.get=async()=>{change(f);return {...f.win};};
+    const r=await focusPreview(f.api,payload);
+    assert.equal(r.kind,'failed');assert.deepEqual(f.calls,[]);
+  }
+});

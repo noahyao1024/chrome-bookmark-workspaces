@@ -63,25 +63,35 @@ func configuredProfile() -> String? {
     return profile
 }
 
-func bridgeRequest(_ endpoint: String, payload: Row? = nil, timeout: Int32 = 60) -> (Int, Row)? {
+enum BridgeOutcome {
+    case notSent(reason: String)
+    case replied(status: Int, body: Row)
+    case uncertain(reason: String)
+}
+
+func bridgeRequest(_ endpoint: String, payload: Row? = nil, timeout: Int32 = 60) -> BridgeOutcome {
     let socket = ProcessInfo.processInfo.environment["chrome_alias_native_socket"] ?? (NSHomeDirectory() + "/Library/Caches/BookmarkWorkspaces/native.sock")
-    guard !socket.isEmpty, FileManager.default.fileExists(atPath: socket), let profile = configuredProfile() else { return nil }
+    guard !socket.isEmpty, FileManager.default.fileExists(atPath: socket), let profile = configuredProfile() else {
+        return .notSent(reason: "socket_unavailable")
+    }
     let body = payload.flatMap { try? JSONSerialization.data(withJSONObject: $0) } ?? Data()
     var wire = "\(payload == nil ? "GET" : "POST") \(endpoint) HTTP/1.0\r\nHost: localhost\r\nX-Chrome-Profile: \(profile)\r\nX-Chrome-Trace: \(diagnosticTrace)\r\n"
     if let operation = timingContext["op"] as? String { wire += "X-Chrome-Timing-Operation: \(operation)\r\n" }
     wire += "X-Chrome-Expires: \(Int(Date().timeIntervalSince1970 * 1000) + 800)\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\n\r\n"
     wire += String(data: body, encoding: .utf8) ?? ""
-    var reply = [CChar](repeating: 0, count: endpoint == "/index" ? 4_259_840 : 65_536)
+    var reply = [CChar](repeating: 0, count: endpoint == "/index" ? 16_777_216 : 65_536)
     var dispatched: Int32 = 0
     let count = socket.withCString { path in wire.withCString { chromeBridgeExchange(path, $0, &reply, Int32(reply.count), timeout, &dispatched) } }
-    if count <= 0 && dispatched == 0 { return (503, ["kind": "miss", "reason": "connect_unavailable"]) }
-    guard count > 0 else { return nil }
+    if count <= 0 && dispatched == 0 { return .notSent(reason: "connect_unavailable") }
+    guard count > 0 else { return .uncertain(reason: "reply_lost") }
     let data = reply.withUnsafeBytes { Data($0.prefix(Int(count))) }
     guard let split = data.range(of: Data("\r\n\r\n".utf8)),
           let header = String(data: data[..<split.lowerBound], encoding: .utf8),
           let code = header.split(separator: " ").dropFirst().first.flatMap({ Int($0) }),
-          let decoded = (try? JSONSerialization.jsonObject(with: data[split.upperBound...])) as? Row else { return nil }
-    return (code, decoded)
+          let decoded = (try? JSONSerialization.jsonObject(with: data[split.upperBound...])) as? Row else {
+        return .uncertain(reason: "invalid_reply")
+    }
+    return .replied(status: code, body: decoded)
 }
 
 func executeAdapter(_ mode: String, _ argument: String) throws -> (Int32, Row) {
@@ -109,20 +119,31 @@ func activate(_ argument: String) throws {
     let bridgeStart = DispatchTime.now().uptimeNanoseconds
     let response = bridgeRequest("/activate", payload: payload, timeout: 1100)
     let bridgeMs = Double(DispatchTime.now().uptimeNanoseconds - bridgeStart) / 1_000_000
-    var result: Row = [:], route = "bridge-error", reason = "unconfirmed", code: Int32 = 0
-    if let (status, value) = response, status == 200, ["focused", "opened"].contains(value["kind"] as? String ?? "") {
+    var result: Row = [:], route = "bridge-error", reason = "unconfirmed", code: Int32 = 0, bridgeHttp = 0
+    switch response {
+    case let .replied(status, value) where status == 200 && ["focused", "opened"].contains(value["kind"] as? String ?? ""):
+        bridgeHttp = status
         result = value; route = value["kind"] as? String == "opened" ? "native-open" : "native-bridge"; reason = "acknowledged"
-    } else if response.map({ [404, 409, 503].contains($0.0) }) == true ||
-                (response == nil && !FileManager.default.fileExists(atPath: ProcessInfo.processInfo.environment["chrome_alias_native_socket"] ?? NSHomeDirectory() + "/Library/Caches/BookmarkWorkspaces/native.sock")) {
-        route = "jxa"; reason = response?.1["reason"] as? String ?? "socket_unavailable"
+    case let .notSent(why):
+        route = "jxa"; reason = why
         (code, result) = try executeAdapter("activate", argument)
-    } else {
+    case let .replied(status, value) where [404, 409, 503].contains(status) && (value["allowFallback"] as? Bool != false):
+        bridgeHttp = status
+        route = "jxa"; reason = value["reason"] as? String ?? "bridge_fallback"
+        (code, result) = try executeAdapter("activate", argument)
+    case let .replied(status, value):
+        bridgeHttp = status
         code = 1
-        reason = response?.1["reason"] as? String ?? "unconfirmed"
+        reason = value["reason"] as? String ?? "unconfirmed"
         let message = reason == "ambiguous_entry" ? "该工作区有多个页面，请重新搜索并选择已打开的标签" :
             reason == "entry_scope_constraints" ? "已有该工作区页面，但复用范围不匹配，已停止新建标签。请检查入口的查询参数或片段规则" :
-            reason == "entry_loading" ? "工作区标签正在加载，已停止重复创建，请稍后重试" : "操作未能确认，请重新搜索后重试"
+            reason == "entry_loading" ? "工作区标签正在加载，已停止重复创建，请稍后重试" :
+            reason == "tab_loading" ? "标签正在加载，已停止重复创建，请稍后重试" : "操作未能确认，请重新搜索后重试"
         _ = try? executeAdapter("notify", message)
+    case let .uncertain(why):
+        code = 1
+        reason = why
+        _ = try? executeAdapter("notify", "操作未能确认，请重新搜索后重试")
     }
     // Keep the existing action IPC shape so the collector can correlate Return.
     let endStarted = DispatchTime.now().uptimeNanoseconds
@@ -140,7 +161,7 @@ func activate(_ argument: String) throws {
     diagnosticLog(["phase": "complete", "timeMs": timeMs, "trace": diagnosticTrace,
                    "durationMs": Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000,
                    "route": route, "reason": reason, "resultType": ProcessInfo.processInfo.environment["chrome_result_type"] ?? "unknown",
-                   "exitCode": Int(code), "bridgeMs": bridgeMs, "bridgeHttp": String(response?.0 ?? 0),
+                   "exitCode": Int(code), "bridgeMs": bridgeMs, "bridgeHttp": String(bridgeHttp),
                    "lookupReason": result["lookupReason"] as Any? ?? NSNull(), "entryRequest": payload["entryId"] != nil,
                    "timingInstrumentationMs": Double(timingOverheadNs) / 1_000_000], name: "action-total.jsonl")
     if code != 0 { exit(code) }
@@ -246,18 +267,25 @@ func historyRows(_ database: URL, query: String) throws -> [Row] {
     if tokens.isEmpty { return [] }
     let db = try openHistory(database.path)
     defer { sqlite3_close(db) }
+    let needle = normalized(query.trimmingCharacters(in: .whitespacesAndNewlines))
+    let escapeLike: (String) -> String = {
+        $0.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "%", with: "\\%").replacingOccurrences(of: "_", with: "\\_")
+    }
     let conditions = tokens.map { _ in "(title LIKE ? ESCAPE '\\' OR url LIKE ? ESCAPE '\\')" }.joined(separator: " AND ")
-    let sql = "SELECT url, title, last_visit_time FROM urls WHERE hidden=0 AND (url LIKE 'https://%' OR url LIKE 'http://%' OR url LIKE 'file://%') AND " + conditions + " ORDER BY last_visit_time DESC LIMIT \(historyCandidateLimit)"
+    let sql = "SELECT url, title, last_visit_time FROM urls WHERE hidden=0 AND (url LIKE 'https://%' OR url LIKE 'http://%' OR url LIKE 'file://%') AND " + conditions + " ORDER BY CASE WHEN LOWER(title) = ? THEN 0 WHEN title LIKE ? ESCAPE '\\' THEN 1 ELSE 2 END ASC, last_visit_time DESC LIMIT \(historyCandidateLimit)"
     var statement: OpaquePointer?
     guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else { throw historyError() }
     defer { sqlite3_finalize(statement) }
     let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
     for (i, token) in tokens.enumerated() {
-        let pattern = "%" + token.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "%", with: "\\%").replacingOccurrences(of: "_", with: "\\_") + "%"
+        let pattern = "%" + escapeLike(token) + "%"
         for column in [i * 2 + 1, i * 2 + 2] {
             guard sqlite3_bind_text(statement, Int32(column), pattern, -1, transient) == SQLITE_OK else { throw historyError() }
         }
     }
+    let rankOffset = tokens.count * 2
+    guard sqlite3_bind_text(statement, Int32(rankOffset + 1), needle, -1, transient) == SQLITE_OK,
+          sqlite3_bind_text(statement, Int32(rankOffset + 2), escapeLike(needle) + "%", -1, transient) == SQLITE_OK else { throw historyError() }
     let formatter = DateFormatter()
     formatter.dateFormat = "yyyy-MM-dd"
     var rows: [Row] = []
@@ -541,7 +569,7 @@ func run() throws {
         "processStartedNs": String(diagnosticStartedNs)])
     diagnosticLog(["phase": "begin", "trace": diagnosticTrace, "timeMs": Int(Date().timeIntervalSince1970 * 1000), "queryLength": query.count])
     let nativeStarted = DispatchTime.now().uptimeNanoseconds
-    if let (status, native) = bridgeRequest("/index"), status == 200,
+    if case let .replied(status, native) = bridgeRequest("/index"), status == 200,
        native["kind"] as? String == "index", native["profile"] as? String == configuredProfile(), native["items"] is [Row] {
         searchPhases["nativeIndexMs"] = Double(DispatchTime.now().uptimeNanoseconds - nativeStarted) / 1_000_000
         let fm = FileManager.default

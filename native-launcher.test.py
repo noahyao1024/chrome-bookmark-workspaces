@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 
 ROOT = Path(__file__).parent
@@ -123,6 +124,25 @@ class Tests(unittest.TestCase):
         self.env['chrome_alias_native_socket']=str(self.root/'dead.sock')
         self.assertEqual(self.run_launcher('--activate',payload).returncode,0)
         self.assertEqual((self.root/'adapter-calls').read_text(),'activate\n')
+
+    def test_removed_socket_after_dispatch_never_falls_back(self):
+        payload=json.dumps({'version':1,'url':'https://example.test/a','forceNew':True})
+        path=self.root/'ephemeral.sock'
+        self.env['chrome_alias_native_socket']=str(path)
+        def serve():
+            with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as s:
+                s.bind(str(path));s.listen(1);s.settimeout(4)
+                conn,_=s.accept()
+                with conn:
+                    conn.settimeout(2)
+                    while conn.recv(4096): pass
+                    path.unlink()
+        t=threading.Thread(target=serve);t.start()
+        while not path.exists(): time.sleep(0.01)
+        result=self.run_launcher('--activate',payload)
+        t.join(2)
+        self.assertNotEqual(result.returncode,0)
+        self.assertEqual((self.root/'adapter-calls').read_text(),'notify\n')
 
 
 if __name__=='__main__':unittest.main()

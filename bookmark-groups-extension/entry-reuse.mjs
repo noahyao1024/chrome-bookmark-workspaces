@@ -56,6 +56,10 @@ export function createEntryReuse(api, configured) {
   async function noteCreated(payload, tab) {
     await ready;
     const rule = byId.get(payload.entryId);
+    if (payload.entryId == null && !payload.forceNew && !tab.incognito && placeholder(tab.url)) {
+      pendingCreations.set(tab.id, {url: payload.url, expires: Date.now() + 60_000});
+      return;
+    }
     if (!rule || payload.entryURL !== rule.url || !withinScope(rule, payload.url) || tab.incognito || !placeholder(tab.url)) return;
     pendingCreations.set(tab.id, {entryId: rule.id, expires: Date.now() + 60_000});
   }
@@ -106,7 +110,19 @@ export function createEntryReuse(api, configured) {
   }
   async function resolve(payload) {
     await ready;
-    if (payload.entryId == null) return null;
+    if (payload.entryId == null) {
+      for (const [id, pending] of pendingCreations) {
+        if (!pending.url) continue;
+        if (pending.expires < Date.now()) { pendingCreations.delete(id); continue; }
+        let tab;
+        try { tab = await api.tabs.get(id); } catch { pendingCreations.delete(id); continue; }
+        if (tab.incognito || !placeholder(tab.url) || (tab.pendingUrl && tab.pendingUrl !== pending.url)) {
+          pendingCreations.delete(id); continue;
+        }
+        if (pending.url === payload.url && !tab.pendingUrl) return {kind: 'failed', reason: 'tab_loading', allowFallback: false};
+      }
+      return null;
+    }
     const miss = reason => ({kind: 'miss', reason, allowFallback: true});
     const rule = byId.get(payload.entryId);
     if (!rule || payload.entryURL !== rule.url ||

@@ -2,7 +2,7 @@ import {focusExisting} from './native-focus.mjs';
 import {createEntryReuse} from './entry-reuse.mjs';
 import entryConfig from './entry-reuse-config.mjs';
 import {createTimingObserver} from './timing-observer.mjs';
-import {createSearchIndex} from './search-index.mjs';
+import {createSearchIndex, packSearchIndexFrames} from './search-index.mjs';
 import {activate} from './native-activate.mjs';
 import {groupingState, scan as organizeGroups} from './grouping-runtime.mjs';
 import {recentTabs, focusPreview} from './tab-preview.mjs';
@@ -32,7 +32,10 @@ chrome.tabs.onRemoved.addListener(notifyPreview);
 chrome.tabs.onUpdated.addListener((id,change) => {if(change.url || change.status==='complete')notifyPreview();});
 chrome.windows.onFocusChanged.addListener(notifyPreview);
 const searchIndex = createSearchIndex(chrome, entries, entryConfig, index => {
-  if (port) {try {port.postMessage({type: 'search_index', index});} catch { /* Rebuilt on reconnect. */ }}
+  if (!port) return;
+  try {
+    for (const frame of packSearchIndexFrames(index)) port.postMessage(frame);
+  } catch { /* Rebuilt on reconnect. */ }
 });
 export function reportTiming(data) {
   if (port) {try {port.postMessage({type:'timing_event',data});} catch { /* Diagnostics are optional. */ }}
