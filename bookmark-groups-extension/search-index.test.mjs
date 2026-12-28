@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createSearchIndex, flattenTree} from './search-index.mjs';
+import {createSearchIndex, flattenTree, packSearchIndexFrames} from './search-index.mjs';
 const url='https://example.test/view?a=1#panel';
 const tree=[{id:'0',title:'',children:[{id:'1',title:'Bookmarks bar',children:[{id:'2',title:'Work',children:[{id:'3',title:'Dashboard',url}]}]}]}];
 function event() {const listeners=[];return {addListener:f=>listeners.push(f),removeListener:()=>{},fire:(...a)=>listeners.forEach(f=>f(...a))};}
@@ -40,4 +40,26 @@ test('activation refreshes the preferred existing entry without waiting for the 
   const preferred=()=>JSON.parse(values.at(-1).items.find(row=>row._source==='bookmark').arg).tabId;
   try {await index.configure([]);assert.equal(preferred(),'11');tabs[0].lastAccessed=300;activated.fire({tabId:10,windowId:7});await index.refresh();assert.equal(preferred(),'10');}
   finally {index.stop();}
+});
+
+test('large search indexes split into bounded UTF-8 chunks while small ones stay single-frame',()=>{
+  const small={profile:'Default',generatedAt:1,items:[{title:'A',url}]};
+  assert.equal(packSearchIndexFrames(small).length,1);
+  assert.equal(packSearchIndexFrames(small)[0].type,'search_index');
+  const large={profile:'Default',generatedAt:2,items:Array.from({length:5000},(_,i)=>({
+    title:`中文报表 ${i}`,subtitle:'书签 · Work',match:`中文报表 ${i}`,
+    arg:JSON.stringify({version:1,url:`https://example.test/reports/${i}?region=sg&view=summary&pad=${'x'.repeat(200)}`})
+  }))};
+  const frames=packSearchIndexFrames(large);
+  assert.ok(frames.length>1);
+  const enc=new TextEncoder();
+  const reassembled=[];
+  for(let i=0;i<frames.length;i++){
+    const f=frames[i];
+    assert.equal(f.type,'search_index_chunk');assert.equal(f.seq,i);assert.equal(f.total,frames.length);
+    assert.ok(enc.encode(JSON.stringify(f)).length<=512*1024);
+    reassembled.push(...f.items);
+  }
+  assert.equal(reassembled.length,5000);
+  assert.equal(frames[0].meta.profile,'Default');
 });

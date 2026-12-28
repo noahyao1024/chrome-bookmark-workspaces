@@ -48,14 +48,16 @@ private enum ChromeViewport {
     private(set) var images:[String:NSImage]=[:]
     private var order:[String]=[]
     private var generation=0
+    private var captureTask:Task<Void,Never>?
     private(set) var captureState="waiting_for_page"
-    func invalidate() {generation += 1}
+    func invalidate() {generation += 1;captureTask?.cancel();captureTask=nil}
     func retain(_ snapshot:PreviewSnapshot) {
         let valid=Set(snapshot.tabs.map(\.cacheKey))
         images=images.filter {valid.contains($0.key)};order=order.filter {valid.contains($0)}
     }
     func capture(_ tab:PreviewTab,pid:pid_t,bounds:PreviewBounds?,validate:@escaping(@escaping(Bool)->Void)->Void) {
         generation += 1;let ticket=generation
+        captureTask?.cancel();captureTask=nil
         guard !tab.loading,CGPreflightScreenCaptureAccess(),let bounds else {captureState="waiting_for_page";return}
         // Capture only the visible Chrome window, never activate a background tab.
         let windows=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] ?? []
@@ -64,37 +66,40 @@ private enum ChromeViewport {
                   let raw=item[kCGWindowBounds as String] as? [String:Any],let rect=CGRect(dictionaryRepresentation:raw as CFDictionary) else {return false}
             return abs(rect.minX-bounds.left)<8 && abs(rect.minY-bounds.top)<8 && abs(rect.width-bounds.width)<8 && abs(rect.height-bounds.height)<8
         })?[kCGWindowNumber as String] as? UInt32 else {captureState="window_unverified";return}
-        Task { @MainActor [self] in
+        captureTask=Task { @MainActor [weak self] in
+            guard let self else {return}
             do {
                 var viewport=await Task.detached(priority:.utility) {ChromeViewport.read(pid:pid,tab:tab,bounds:bounds)}.value
                 if viewport == nil {
                     try await Task.sleep(nanoseconds:450_000_000)
-                    guard ticket==generation else {return}
+                    guard !Task.isCancelled,ticket==self.generation else {return}
                     viewport=await Task.detached(priority:.utility) {ChromeViewport.read(pid:pid,tab:tab,bounds:bounds)}.value
                 }
-                guard let viewport,ticket==generation else {captureState="page_unverified";return}
+                guard !Task.isCancelled,let viewport,ticket==self.generation else {if ticket==self.generation {self.captureState="page_unverified"};return}
                 try await Task.sleep(nanoseconds:150_000_000)
+                guard !Task.isCancelled,ticket==self.generation else {return}
                 let content=try await SCShareableContent.excludingDesktopWindows(true,onScreenWindowsOnly:true)
-                guard ticket==generation,let window=content.windows.first(where:{$0.windowID==number && $0.owningApplication?.processID==pid}) else {return}
+                guard !Task.isCancelled,ticket==self.generation,let window=content.windows.first(where:{$0.windowID==number && $0.owningApplication?.processID==pid}) else {return}
                 let config=SCStreamConfiguration()
                 let scale=min(640/max(1,window.frame.width),400/max(1,window.frame.height))
                 config.width=max(1,Int(window.frame.width*scale));config.height=max(1,Int(window.frame.height*scale))
                 config.showsCursor=false;config.capturesAudio=false
                 if #available(macOS 14.2,*) {config.ignoreShadowsSingleWindow=true}
                 let image=try await SCScreenshotManager.captureImage(contentFilter:SCContentFilter(desktopIndependentWindow:window),configuration:config)
-                guard ticket==generation else {return}
+                guard !Task.isCancelled,ticket==self.generation else {return}
                 let crop=CGRect(x:(viewport.minX-window.frame.minX)*CGFloat(image.width)/window.frame.width,
                     y:(viewport.minY-window.frame.minY)*CGFloat(image.height)/window.frame.height,
                     width:viewport.width*CGFloat(image.width)/window.frame.width,height:viewport.height*CGFloat(image.height)/window.frame.height)
                     .intersection(CGRect(x:0,y:0,width:image.width,height:image.height))
-                guard crop.width>40,crop.height>40,let webpage=image.cropping(to:crop) else {captureState="page_unverified";return}
+                guard crop.width>40,crop.height>40,let webpage=image.cropping(to:crop) else {self.captureState="page_unverified";return}
                 validate { [weak self] valid in
                     guard let self,valid,ticket==self.generation else {return}
                     self.images[tab.cacheKey]=NSImage(cgImage:webpage,size:.zero);self.captureState="webpage_cached"
                     self.order.removeAll {$0==tab.cacheKey};self.order.append(tab.cacheKey)
                     while self.order.count>20 {self.images.removeValue(forKey:self.order.removeFirst())}
                 }
-            } catch {if ticket==generation {captureState="capture_unavailable"}}
+            } catch is CancellationError {return}
+            catch {if ticket==self.generation {self.captureState="capture_unavailable"}}
         }
     }
 }

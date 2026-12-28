@@ -72,7 +72,7 @@ final class SwitcherKeyboard {
         let quit=NSMenuItem(title:"退出",action:#selector(quitApp),keyEquivalent:"");quit.target=self;menu.addItem(quit)
         statusItem?.menu=menu
     }
-    @objc func toggleEnabled(_ sender:NSMenuItem) {enabled.toggle();UserDefaults.standard.set(enabled,forKey:"enabled");sender.state=enabled ? .on : .off;if !enabled {cancel()};writeHealth()}
+    @objc func toggleEnabled(_ sender:NSMenuItem) {enabled.toggle();UserDefaults.standard.set(enabled,forKey:"enabled");sender.state=enabled ? .on : .off;if !enabled {cancel();refreshTask?.cancel();refreshTask=nil;refreshGeneration += 1;thumbnails.invalidate()} else {scheduleRefresh()};writeHealth()}
     @objc func quitApp() {NSApp.terminate(nil)}
     @objc func requestPermissions() {
         _=AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String:true] as CFDictionary)
@@ -82,7 +82,7 @@ final class SwitcherKeyboard {
     }
     func refreshPermissions() {
         if AXIsProcessTrusted() {keyboard.start()}
-        statusLine?.title=keyboard.port == nil ? "⌃Tab · 等待辅助功能授权" : "Chrome · ⌃Tab"
+        if chromeFront && enabled && !bridgeReady && !core.holding && !core.waitingForCommit && refreshTask == nil {scheduleRefresh()}
         writeHealth()
     }
     func updateFrontmost() {
@@ -98,78 +98,110 @@ final class SwitcherKeyboard {
         let control=event.flags.contains(.maskControl),shift=event.flags.contains(.maskShift)
         let other=event.flags.contains(.maskCommand) || event.flags.contains(.maskAlternate)
         if type == .flagsChanged {
-            if core.holding && (!chromeFront || !enabled || other) {cancel()}
-            else if core.holding && !control {finish()}
+            if (core.holding || core.hasActiveQueuedHold) && (!chromeFront || !enabled || other) {cancel()}
+            else if !control {
+                if core.hasActiveQueuedHold {core.releaseQueued()}
+                else if core.holding {finish()}
+            }
             return false
         }
         guard type == .keyDown else {return false}
-        guard enabled && chromeFront else {if core.holding {cancel()};return false}
+        guard enabled && chromeFront else {if core.holding || core.waitingForCommit {cancel()};return false}
         if code==48 && control && !other {
+            guard bridgeReady || core.holding || core.waitingForCommit else {scheduleRefresh();return false}
             suppressed.insert(code)
             if core.holding && !core.released {core.move(reverse:shift);render()}
+            else if core.waitingForCommit {
+                if core.enqueue(reverse:shift) {gesturesStarted += 1}
+            }
             else {begin(reverse:shift)}
             return true
         }
-        if core.holding && !core.released {
+        if (core.holding && !core.released) || core.hasActiveQueuedHold {
             if code==53 {suppressed.insert(code);cancel();return true}
-            if control && !other && [123,124].contains(code) {suppressed.insert(code);core.move(reverse:code==123);render();return true}
-            if code==36 {suppressed.insert(code);finish();return true}
+            if control && !other && [123,124].contains(code) {
+                suppressed.insert(code)
+                if core.holding && !core.released {core.move(reverse:code==123);render()}
+                else if core.hasActiveQueuedHold {_=core.enqueue(reverse:code==123)}
+                return true
+            }
+            if code==36 {
+                suppressed.insert(code)
+                if core.hasActiveQueuedHold {core.releaseQueued()}
+                else {finish()}
+                return true
+            }
             cancel()
         }
         return false
     }
     func begin(reverse:Bool) {
-        let token=core.begin(reverse:reverse);gesturesStarted += 1;previewDelayElapsed=false
-        refreshTask?.cancel();refreshGeneration += 1;thumbnails.invalidate()
+        let token=core.begin(reverse:reverse);gesturesStarted += 1
+        startGesture(token:token,alreadyReleased:false)
+    }
+    func startGesture(token:Int,alreadyReleased:Bool) {
+        previewDelayElapsed=false
+        refreshTask?.cancel();refreshTask=nil;refreshGeneration += 1;thumbnails.invalidate()
         client.recent { [weak self] snapshot in
             guard let self,self.core.token==token,self.core.holding else {return}
-            guard self.chromeFront,let snapshot else {self.bridgeReady=false;self.cancel();return}
+            guard self.enabled,self.chromeFront,let snapshot else {self.bridgeReady=false;self.cancel();self.writeHealth();return}
             self.bridgeReady=true
             if let selection=self.core.load(snapshot,token:token) {self.commit(selection)}
-            else {self.render()}
+            else if self.core.holding {self.render()}
+            else {self.advanceQueue()}
         }
-        DispatchQueue.main.asyncAfter(deadline:.now()+0.18) { [weak self] in
-            guard let self,self.core.token==token,self.core.holding,!self.core.released else {return}
-            self.previewDelayElapsed=true;self.render()
+        if !alreadyReleased {
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.18) { [weak self] in
+                guard let self,self.core.token==token,self.core.holding,!self.core.released else {return}
+                self.previewDelayElapsed=true;self.render()
+            }
         }
     }
     func render() {
-        guard core.canPreview,let snapshot=core.snapshot else {return}
-        if previewDelayElapsed && !panel.isVisible {previewsShown += 1}
-        panel.render(snapshot:snapshot,index:core.selectedIndex,images:thumbnails.images,show:previewDelayElapsed)
+        guard core.canPreview,previewDelayElapsed,let snapshot=core.snapshot else {return}
+        if !panel.isVisible {previewsShown += 1}
+        panel.render(snapshot:snapshot,index:core.selectedIndex,images:thumbnails.images,show:true)
     }
     func finish() {
         panel.orderOut(nil)
         if let selection=core.release() {commit(selection)}
-        else if !core.holding {scheduleRefresh()}
+        else if !core.holding {advanceQueue()}
     }
     func commit(_ selection:PreviewSelection) {
         panel.orderOut(nil)
-        guard chromeFront else {cancel();return}
+        guard enabled,chromeFront else {cancel();return}
+        core.markCommitting()
         client.focus(selection) { [weak self] success in
             guard let self else {return}
-            self.lastFocusSucceeded=success;if success {self.completed += 1}
-            self.writeHealth();self.scheduleRefresh()
+            self.lastFocusSucceeded=success
+            if success {self.completed += 1;self.writeHealth();self.advanceQueue()}
+            else {self.cancel();self.writeHealth();self.scheduleRefresh()}
         }
     }
+    func advanceQueue() {
+        guard enabled,chromeFront else {cancel();return}
+        if let next=core.nextQueued() {startGesture(token:next.token,alreadyReleased:next.released)}
+        else {scheduleRefresh()}
+    }
     func cancel() {
-        if core.holding {cancelled += 1}
+        if core.holding || core.waitingForCommit {cancelled += 1}
         core.cancel();panel.orderOut(nil);previewDelayElapsed=false
     }
     func scheduleRefresh() {
-        guard chromeFront,enabled,!core.holding else {return}
-        refreshTask?.cancel();thumbnails.invalidate();refreshGeneration += 1;let ticket=refreshGeneration
+        guard chromeFront,enabled,!core.holding,!core.waitingForCommit else {return}
+        refreshTask?.cancel();refreshTask=nil;thumbnails.invalidate();refreshGeneration += 1;let ticket=refreshGeneration
         let work=DispatchWorkItem { [weak self] in
-            guard let self,self.chromeFront,!self.core.holding,self.refreshGeneration==ticket else {return}
+            guard let self,self.enabled,self.chromeFront,!self.core.holding,!self.core.waitingForCommit,self.refreshGeneration==ticket else {return}
+            self.refreshTask=nil
             self.client.recent { [weak self] snapshot in
-                guard let self,self.refreshGeneration==ticket,self.chromeFront,!self.core.holding else {return}
+                guard let self,self.enabled,self.refreshGeneration==ticket,self.chromeFront,!self.core.holding,!self.core.waitingForCommit else {return}
                 self.bridgeReady=snapshot != nil
                 guard let snapshot,let tab=snapshot.tabs.first else {self.writeHealth();return}
                 self.thumbnails.retain(snapshot)
                 self.thumbnails.capture(tab,pid:self.chromePID,bounds:snapshot.bounds) { [weak self] completion in
-                    guard let self else {completion(false);return}
+                    guard let self,self.enabled,self.chromeFront,!self.core.holding,!self.core.waitingForCommit,self.refreshGeneration==ticket else {completion(false);return}
                     self.client.recent {latest in
-                        completion(self.chromeFront && !self.core.holding && latest?.activeTabId==tab.id && latest?.tabs.first?.url==tab.url)
+                        completion(self.enabled && self.chromeFront && !self.core.holding && !self.core.waitingForCommit && self.refreshGeneration==ticket && latest?.activeTabId==tab.id && latest?.tabs.first?.url==tab.url)
                         self.writeHealth()
                     }
                 }
@@ -179,6 +211,7 @@ final class SwitcherKeyboard {
         refreshTask=work;DispatchQueue.main.asyncAfter(deadline:.now()+0.45,execute:work)
     }
     func writeHealth() {
+        statusLine?.title = keyboard.port == nil ? "⌃Tab · 等待辅助功能授权" : (!enabled ? "⌃Tab · 已暂停" : (!bridgeReady ? "⌃Tab · 等待 Chrome 扩展连接" : "Chrome · ⌃Tab"))
         let state:[String:Any]=["version":1,"pid":getpid(),"accessibility":AXIsProcessTrusted(),"inputMonitoring":CGPreflightListenEventAccess(),
             "screenCapture":CGPreflightScreenCaptureAccess(),"eventTapRunning":keyboard.port != nil,"enabled":enabled,
             "chromeFront":chromeFront,"bridgeReady":bridgeReady,"gesturesStarted":gesturesStarted,"completed":completed,"cancelled":cancelled,

@@ -103,45 +103,75 @@ var BookmarkWorkspaces = (function () {
     return {origin: match[1].toLowerCase() + "://" + match[2].replace(/^.*@/, ""),
       path: match[3] || "/", plain: value.split("#")[0]};
   }
-  function collisionContext(url, peers) {
+  function buildCollisionLabels(peers) {
     var parsed = peers.map(urlParts);
     function different(key) {
-      var values = parsed.map(function (p) { return queryValue(p.plain, key); });
-      return values.some(function (value) { return value !== values[0]; });
+      var first = queryValue(parsed[0].plain, key);
+      for (var i = 1; i < parsed.length; i++) {
+        if (queryValue(parsed[i].plain, key) !== first) return true;
+      }
+      return false;
     }
-    function describe(value) {
-      var part = urlParts(value), labels = [];
+    var regionKey = ["zone", "region", "var-VRegion", "var-region", "regionList"].find(different);
+    var viewKey = ["mode", "module", "tab"].find(different);
+    var clusterKey = ["service_cluster", "var-cluster"].find(different);
+    var sourceKey = ["var-datasource", "var-bosun_datasource"].find(different);
+    var pathDiffers = parsed.some(function (p) { return p.path !== parsed[0].path; });
+    var originDiffers = parsed.some(function (p) { return p.origin !== parsed[0].origin; });
+    var commitBases = new Set();
+    if (pathDiffers) {
+      for (var i = 0; i < parsed.length; i++) {
+        var idx = parsed[i].path.indexOf("/commits/");
+        while (idx >= 0) {
+          commitBases.add(parsed[i].path.slice(0, idx));
+          idx = parsed[i].path.indexOf("/commits/", idx + 1);
+        }
+      }
+    }
+    var views = {Egress: "出站", Ingress: "入站", cluster: "集群视图", instance: "实例视图",
+      service_overview: "服务概览", service_upstream: "上游服务", service_downstream: "下游服务"};
+    function describePart(part) {
+      var labels = [];
       function add(value) { if (value) labels.push(String(value).replace(/\s+/g, " ").slice(0, 90)); }
-      var regionKey = ["zone", "region", "var-VRegion", "var-region", "regionList"].find(different);
       if (regionKey) add(queryValue(part.plain, regionKey) || "区域未指定");
-      var viewKey = ["mode", "module", "tab"].find(different);
       if (viewKey) {
         var view = queryValue(part.plain, viewKey);
-        var views = {Egress: "出站", Ingress: "入站", cluster: "集群视图", instance: "实例视图",
-          service_overview: "服务概览", service_upstream: "上游服务", service_downstream: "下游服务"};
         add(Object.prototype.hasOwnProperty.call(views, view) ? views[view] : (view ? "视图 " + view : "视图未指定"));
       }
-      var clusterKey = ["service_cluster", "var-cluster"].find(different);
       if (clusterKey) add("集群 " + (queryValue(part.plain, clusterKey) || "未指定"));
-      var sourceKey = ["var-datasource", "var-bosun_datasource"].find(different);
       if (sourceKey) add("数据源 " + (queryValue(part.plain, sourceKey) || "未指定"));
-      if (parsed.some(function (p) { return p.path !== parsed[0].path; })) {
+      if (pathDiffers) {
         if (/\/commits(?:\/|$)/.test(part.path)) add("提交记录");
-        else if (parsed.some(function (p) { return p.path.indexOf(part.path.replace(/\/$/, "") + "/commits/") === 0; })) add("仓库首页");
+        else if (commitBases.has(part.path.replace(/\/$/, ""))) add("仓库首页");
         else if (/\/serviceList\/fav\/?$/.test(part.path)) add("收藏服务");
         else if (/\/serviceList\/?$/.test(part.path)) add("全部服务");
         else if (/\/feature_engineering\/extract_feature\/?$/.test(part.path)) add("特征提取");
         else if (/\/feature_engineering\/original_feature\/?$/.test(part.path)) add("原始特征");
         else add("路径 " + part.path);
       }
-      if (!labels.length && parsed.some(function (p) { return p.origin !== parsed[0].origin; })) add(part.origin);
+      if (!labels.length && originDiffers) add(part.origin);
       return labels.slice(0, 3).join(" · ");
     }
-    var label = describe(url);
-    if (!label || peers.filter(function (peer) { return describe(peer) === label; }).length > 1) {
-      var position = peers.indexOf(url);
-      label += (label ? " · " : "") + (position < 0 ? "当前视图" : "保存视图 " + (position + 1));
+    var rawLabels = parsed.map(describePart);
+    var counts = new Map();
+    for (var j = 0; j < rawLabels.length; j++) {
+      counts.set(rawLabels[j], (counts.get(rawLabels[j]) || 0) + 1);
     }
+    var labelsByURL = new Map();
+    for (var k = 0; k < peers.length; k++) {
+      var label = rawLabels[k];
+      if (!label || counts.get(label) > 1) {
+        label += (label ? " · " : "") + "保存视图 " + (k + 1);
+      }
+      labelsByURL.set(peers[k], label);
+    }
+    return { labelsByURL: labelsByURL, describePart: describePart, counts: counts };
+  }
+  function collisionContext(url, peers, cached) {
+    var group = cached || buildCollisionLabels(peers);
+    if (group.labelsByURL.has(url)) return group.labelsByURL.get(url);
+    var label = group.describePart(urlParts(url));
+    if (!label || (group.counts.get(label) || 0) > 0) label += (label ? " · " : "") + "当前视图";
     return label;
   }
   function items(bookmarks, tabs, query, tabsKnown, options) {
@@ -181,7 +211,7 @@ var BookmarkWorkspaces = (function () {
       if (!targetsByEntry.has(target.entryId)) targetsByEntry.set(target.entryId, []);
       targetsByURL.get(target.url).push(target);targetsByEntry.get(target.entryId).push(target);
     });
-    var results = [];
+    var results = [], collisionCache = new Map();
     groups.forEach(function (g) {
       var links = (targetsByURL.get(g.url) || []).filter(function (target) { return target.entryURL === g.url; });
       var link = links[0];
@@ -231,7 +261,13 @@ var BookmarkWorkspaces = (function () {
       var aliases = sorted.map(function (b) { return b.title; }).filter(function (name, i, all) { return all.indexOf(name) === i && name !== title; });
       // Keep aliases in the search index; the visible title is one saved name.
       var collision = sorted.find(function (b) { var urls = nameURLs.get(normalized(b.title).trim()); return urls && urls.size > 1; });
-      var context = collision ? collisionContext(g.url, Array.from(nameURLs.get(normalized(collision.title).trim()))) : "";
+      var context = "";
+      if (collision) {
+        var cKey = normalized(collision.title).trim();
+        var peers = Array.from(nameURLs.get(cKey));
+        if (!collisionCache.has(cKey)) collisionCache.set(cKey, buildCollisionLabels(peers));
+        context = collisionContext(g.url, peers, collisionCache.get(cKey));
+      }
       searchable += context ? " " + normalized(context) : "";
       if (!tokens.every(function (token) { return searchable.indexOf(token) >= 0; })) return;
       var subtitle = state + (context ? " · " + context : "") + " · " + detail + (aliases.length ? " · 别名：" + aliases.join(" / ") : "");

@@ -39,20 +39,50 @@ struct PreviewSelection {
 
 // Main-thread state only. Ordering is frozen for one hold/release gesture.
 struct SwitcherCore {
+    struct QueuedGesture {
+        var steps: Int
+        var released: Bool
+    }
     private(set) var token = 0
     private(set) var holding = false
     private(set) var released = false
+    private(set) var committing = false
     private(set) var steps = 0
     private(set) var snapshot: PreviewSnapshot?
+    private(set) var queued: [QueuedGesture] = []
     var selectedIndex: Int {
         guard let count = snapshot?.tabs.count, count > 0 else { return 0 }
         return ((steps % count) + count) % count
     }
     var selected: PreviewTab? { snapshot?.tabs[selectedIndex] }
     var canPreview: Bool { holding && !released && snapshot != nil }
+    var waitingForCommit: Bool { (holding && released) || committing }
+    var hasActiveQueuedHold: Bool { queued.last?.released == false }
     mutating func begin(reverse: Bool) -> Int {
-        token += 1; holding = true; released = false; snapshot = nil; steps = reverse ? -1 : 1
+        token += 1; holding = true; released = false; committing = false; snapshot = nil; steps = reverse ? -1 : 1
         return token
+    }
+    mutating func enqueue(reverse: Bool) -> Bool {
+        let delta = reverse ? -1 : 1
+        if let last = queued.indices.last, !queued[last].released {
+            queued[last].steps += delta
+            return false
+        }
+        queued.append(QueuedGesture(steps: delta, released: false))
+        return true
+    }
+    mutating func releaseQueued() {
+        if let last = queued.indices.last, !queued[last].released {
+            queued[last].released = true
+        }
+    }
+    mutating func markCommitting() { committing = true }
+    mutating func nextQueued() -> (token: Int, released: Bool)? {
+        committing = false
+        guard !queued.isEmpty else { return nil }
+        let next = queued.removeFirst()
+        token += 1; holding = true; released = next.released; snapshot = nil; steps = next.steps
+        return (token, next.released)
     }
     mutating func move(reverse: Bool) {
         guard holding && !released else { return }
@@ -75,5 +105,5 @@ struct SwitcherCore {
         guard let tab = selected, let origin = snapshot?.activeTabId, tab.id != origin else { return nil }
         return PreviewSelection(tab:tab,originTabId:origin)
     }
-    mutating func cancel() { token += 1; holding = false; released = false; snapshot = nil }
+    mutating func cancel() { token += 1; holding = false; released = false; committing = false; snapshot = nil; queued.removeAll() }
 }

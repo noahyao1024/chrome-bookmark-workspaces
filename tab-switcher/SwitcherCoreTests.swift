@@ -37,6 +37,25 @@ func snapshot(_ ids:[Int]=[1,3,2]) -> PreviewSnapshot {
         assert(core.release()==nil && !core.holding)
         assert(!snapshot([1,1]).valid)
         assert(!PreviewSnapshot(kind:"recent_tabs",windowId:10,activeTabId:999,tabs:snapshot().tabs).valid)
-        print("Switcher core: quick release, MRU cycling, reverse, cancellation, stale responses and single-tab behavior passed")
+
+        // Rapid double short-press before first snapshot returns: A -> B -> A
+        token=core.begin(reverse:false)
+        assert(core.release()==nil && core.waitingForCommit)
+        assert(core.enqueue(reverse:false)==true && core.hasActiveQueuedHold)
+        core.releaseQueued();assert(!core.hasActiveQueuedHold)
+        let firstQueued=core.load(snapshot([1,2]),token:token)
+        assert(firstQueued?.tab.id==2 && firstQueued?.originTabId==1)
+        core.markCommitting();assert(core.waitingForCommit)
+        let second=core.nextQueued()
+        assert(second != nil && second!.released)
+        let secondSelection=core.load(snapshot([2,1]),token:second!.token)
+        assert(secondSelection?.tab.id==1 && secondSelection?.originTabId==2)
+        assert(core.nextQueued()==nil && !core.waitingForCommit)
+
+        // Cancel clears queued gestures
+        token=core.begin(reverse:false);_=core.release()
+        _=core.enqueue(reverse:false);core.cancel()
+        assert(core.nextQueued()==nil && !core.holding && !core.waitingForCommit)
+        print("Switcher core: quick release, MRU cycling, reverse, cancellation, stale responses, queued short-presses and single-tab behavior passed")
     }
 }

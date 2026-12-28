@@ -427,6 +427,16 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(json.loads(rows[0]['arg']),exact)
         self.assertNotIn('entryId',json.loads(rows[0]['arg']))
 
+    def test_older_exact_history_title_survives_more_than_fifty_newer_partial_matches(self):
+        self.index.write_text(json.dumps({'items': []}))
+        entries = [('https://example.test/exact', 'report', 100, 0)] + [
+            (f'https://example.test/{i}', 'report overview', 1000 + i, 0) for i in range(1, 55)
+        ]
+        history = self.history(entries)
+        rows = [r for r in self.rows('report', history) if r.get('_history')]
+        self.assertEqual(rows[0]['title'], 'report')
+        self.assertEqual(len(rows), 5)
+
 
 if __name__ == '__main__':
     unittest.main()

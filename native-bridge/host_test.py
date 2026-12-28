@@ -175,5 +175,15 @@ class HostTests(unittest.TestCase):
             self.assertEqual(session.focus({'version':1,'tabId':10},request_type='recent_focus')['kind'],expected)
             self.assertEqual(sent[0]['type'],'recent_focus')
 
+    def test_chunked_search_index_assembles_atomically_and_replaces_stale_transfers(self):
+        session=Session(io.BytesIO());session.ready=True
+        session.receive({'type':'search_index','index':{'profile':'Default','items':[{'title':'old'}]}})
+        session.receive({'type':'search_index_chunk','transferId':'t1','seq':0,'total':2,'meta':{'profile':'Default'},'items':[{'title':'a'}]})
+        self.assertEqual(session.index['items'],[{'title':'old'}])
+        session.receive({'type':'search_index_chunk','transferId':'t2','seq':0,'total':2,'meta':{'profile':'Default'},'items':[{'title':'b1'}]})
+        session.receive({'type':'search_index_chunk','transferId':'t2','seq':1,'total':2,'items':[{'title':'b2'}]})
+        self.assertEqual(session.index['items'],[{'title':'b1'},{'title':'b2'}])
+        self.assertIsNotNone(session.index_wire)
+
 
 if __name__=='__main__':unittest.main()

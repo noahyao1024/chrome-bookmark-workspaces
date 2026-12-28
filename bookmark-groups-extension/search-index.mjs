@@ -7,6 +7,35 @@ export function flattenTree(tree) {
   return aliases.flatten({roots: Object.fromEntries((tree[0]?.children || []).map(node => [node.id, convert(node)]))});
 }
 
+export const DEFAULT_MAX_INDEX_FRAME_BYTES = 512 * 1024;
+const utf8Encoder = new TextEncoder();
+let chunkTransferSeq = 0;
+
+export function packSearchIndexFrames(index, maxBytes = DEFAULT_MAX_INDEX_FRAME_BYTES) {
+  const single = {type: 'search_index', index};
+  if (utf8Encoder.encode(JSON.stringify(single)).length <= maxBytes) return [single];
+  const {items = [], ...meta} = index;
+  const transferId = `${Date.now().toString(36)}-${++chunkTransferSeq}`;
+  const chunks = [];
+  let current = [];
+  let currentBytes = utf8Encoder.encode(JSON.stringify({type: 'search_index_chunk', transferId, seq: 0, total: 9999, meta, items: []})).length;
+  for (const item of items) {
+    const itemBytes = utf8Encoder.encode(JSON.stringify(item)).length + 1;
+    if (current.length > 0 && currentBytes + itemBytes > maxBytes) {
+      chunks.push(current);
+      current = [];
+      currentBytes = utf8Encoder.encode(JSON.stringify({type: 'search_index_chunk', transferId, seq: chunks.length, total: 9999, items: []})).length;
+    }
+    current.push(item);
+    currentBytes += itemBytes;
+  }
+  if (current.length > 0 || chunks.length === 0) chunks.push(current);
+  const total = chunks.length;
+  return chunks.map((part, seq) => seq === 0
+    ? {type: 'search_index_chunk', transferId, seq, total, meta, items: part}
+    : {type: 'search_index_chunk', transferId, seq, total, items: part});
+}
+
 export function createSearchIndex(api, entries, config, publish) {
   let saved, localAliases = [], dirty = true, generation = 0, timer, building, stopped = false;
   async function rebuild() {

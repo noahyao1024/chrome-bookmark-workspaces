@@ -76,6 +76,7 @@ Chrome 前台短按 ⌃Tab 切回上一页；按住 ⌃ 显示缩略图，继续
 python3 build.py
 npm test
 python3 build_launcher.py --universal
+python3 tab-switcher/install.py --build-only --universal
 python3 scripts/package.py --skip-build
 ```
 

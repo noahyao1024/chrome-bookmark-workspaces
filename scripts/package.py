@@ -83,6 +83,8 @@ def package(config=None,skip_build=False):
     for name in ['README.md','README.zh-CN.md','LICENSE','THIRD_PARTY_NOTICES.md','SECURITY.md']:shutil.copy2(ROOT/name,bundle/name)
     (bundle/'timing').mkdir();shutil.copy2(ROOT/'timing/README.md',bundle/'timing/README.md')
     shutil.copy2(ROOT/'timing/client.c',bundle/'timing/client.c')
+    if not (ROOT/'tab-switcher/BookmarkWorkspacesSwitcher').is_file():
+        raise FileNotFoundError('Missing tab-switcher/BookmarkWorkspacesSwitcher; run tab-switcher/install.py --build-only --universal or omit --skip-build')
     (bundle/'tab-switcher').mkdir()
     for path in (ROOT/'tab-switcher').iterdir():
         if path.suffix in ('.swift','.py','.md') or path.name=='BookmarkWorkspacesSwitcher':

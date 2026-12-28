@@ -8,7 +8,7 @@ final class PreviewPanel: NSPanel {
     private let heading=NSTextField(labelWithString:"最近标签")
     private let footer=NSTextField(labelWithString:"")
     var choose:((Int)->Void)?
-    private var actions:[CardAction]=[]
+    private var cards:[PreviewCard]=[]
     init() {
         super.init(contentRect:NSRect(x:0,y:0,width:870,height:268),styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
         level = .floating;isOpaque=false;backgroundColor = .clear;hasShadow=true;hidesOnDeactivate=false
@@ -28,37 +28,21 @@ final class PreviewPanel: NSPanel {
         ])
     }
     func render(snapshot:PreviewSnapshot,index:Int,images:[String:NSImage],show:Bool) {
-        stack.arrangedSubviews.forEach {stack.removeArrangedSubview($0);$0.removeFromSuperview()};actions=[]
         let count=min(snapshot.tabs.count,5)
         let start=max(0,min(index-2,snapshot.tabs.count-count))
-        for offset in start..<(start+count) {
-            let tab=snapshot.tabs[offset],selected=offset==index
-            let card=NSView();card.wantsLayer=true;card.layer?.cornerRadius=13
-            card.widthAnchor.constraint(equalToConstant:164).isActive=true
-            card.layer?.backgroundColor=selected ? NSColor.controlAccentColor.withAlphaComponent(0.16).cgColor : NSColor.controlBackgroundColor.withAlphaComponent(0.18).cgColor
-            card.layer?.borderWidth=selected ? 2.5 : 0.5
-            card.layer?.borderColor=(selected ? NSColor.controlAccentColor : NSColor.separatorColor.withAlphaComponent(0.4)).cgColor
-            let picture=NSImageView();picture.imageScaling = .scaleProportionallyUpOrDown
-            picture.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
-            picture.wantsLayer=true;picture.layer?.cornerRadius=8;picture.layer?.masksToBounds=true
-            picture.layer?.backgroundColor=NSColor.black.withAlphaComponent(0.10).cgColor
-            if let image=images[tab.cacheKey] {picture.image=image}
-            else {picture.image=NSImage(systemSymbolName:"globe",accessibilityDescription:nil);picture.contentTintColor = .tertiaryLabelColor}
-            let title=NSTextField(labelWithString:tab.label);title.font = .systemFont(ofSize:12,weight:selected ? .semibold : .medium)
-            title.maximumNumberOfLines=1;title.lineBreakMode = .byTruncatingTail;title.toolTip=tab.label
-            let detail=NSTextField(labelWithString:images[tab.cacheKey] == nil ? "\(tab.domain) · 待预览" : tab.domain)
-            detail.font = .systemFont(ofSize:10);detail.textColor = .secondaryLabelColor;detail.lineBreakMode = .byTruncatingMiddle
-            title.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
-            detail.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
-            for view in [picture,title,detail] {card.addSubview(view);view.translatesAutoresizingMaskIntoConstraints=false}
-            NSLayoutConstraint.activate([
-                picture.leadingAnchor.constraint(equalTo:card.leadingAnchor,constant:8),picture.trailingAnchor.constraint(equalTo:card.trailingAnchor,constant:-8),picture.topAnchor.constraint(equalTo:card.topAnchor,constant:8),picture.heightAnchor.constraint(equalToConstant:112),
-                title.leadingAnchor.constraint(equalTo:card.leadingAnchor,constant:10),title.trailingAnchor.constraint(equalTo:card.trailingAnchor,constant:-10),title.topAnchor.constraint(equalTo:picture.bottomAnchor,constant:8),
-                detail.leadingAnchor.constraint(equalTo:title.leadingAnchor),detail.trailingAnchor.constraint(equalTo:title.trailingAnchor),detail.topAnchor.constraint(equalTo:title.bottomAnchor,constant:3)
-            ])
-            let action=CardAction { [weak self] in self?.choose?(offset) };actions.append(action)
-            card.addGestureRecognizer(NSClickGestureRecognizer(target:action,action:#selector(CardAction.clicked)))
-            stack.addArrangedSubview(card)
+        while cards.count<count {
+            let card=PreviewCard { [weak self] target in self?.choose?(target) }
+            cards.append(card);stack.addArrangedSubview(card)
+        }
+        for slot in 0..<cards.count {
+            let card=cards[slot]
+            if slot<count {
+                let offset=start+slot
+                card.isHidden=false
+                card.update(tab:snapshot.tabs[offset],offset:offset,selected:offset==index,image:images[snapshot.tabs[offset].cacheKey])
+            } else {
+                card.isHidden=true
+            }
         }
         footer.stringValue="\(index+1) / \(snapshot.tabs.count)    ⌃ 保持预览  ·  Tab 下一页  ·  ⇧Tab 上一页  ·  Esc 取消"
         let width=CGFloat(count)*164+CGFloat(count-1)*10+32
@@ -89,8 +73,44 @@ final class PreviewPanel: NSPanel {
     }
 }
 
-private final class CardAction:NSObject {
-    let action:()->Void
-    init(_ action:@escaping()->Void) {self.action=action}
-    @objc func clicked() {action()}
+private final class PreviewCard:NSView {
+    private let picture=NSImageView()
+    private let title=NSTextField(labelWithString:"")
+    private let detail=NSTextField(labelWithString:"")
+    private let placeholder=NSImage(systemSymbolName:"globe",accessibilityDescription:nil)
+    private let onChoose:(Int)->Void
+    private var offset=0
+    init(_ onChoose:@escaping(Int)->Void) {
+        self.onChoose=onChoose
+        super.init(frame:.zero)
+        wantsLayer=true;layer?.cornerRadius=13
+        widthAnchor.constraint(equalToConstant:164).isActive=true
+        picture.imageScaling = .scaleProportionallyUpOrDown
+        picture.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
+        picture.wantsLayer=true;picture.layer?.cornerRadius=8;picture.layer?.masksToBounds=true
+        picture.layer?.backgroundColor=NSColor.black.withAlphaComponent(0.10).cgColor
+        title.maximumNumberOfLines=1;title.lineBreakMode = .byTruncatingTail
+        detail.font = .systemFont(ofSize:10);detail.textColor = .secondaryLabelColor;detail.lineBreakMode = .byTruncatingMiddle
+        title.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
+        detail.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
+        for view in [picture,title,detail] {addSubview(view);view.translatesAutoresizingMaskIntoConstraints=false}
+        NSLayoutConstraint.activate([
+            picture.leadingAnchor.constraint(equalTo:leadingAnchor,constant:8),picture.trailingAnchor.constraint(equalTo:trailingAnchor,constant:-8),picture.topAnchor.constraint(equalTo:topAnchor,constant:8),picture.heightAnchor.constraint(equalToConstant:112),
+            title.leadingAnchor.constraint(equalTo:leadingAnchor,constant:10),title.trailingAnchor.constraint(equalTo:trailingAnchor,constant:-10),title.topAnchor.constraint(equalTo:picture.bottomAnchor,constant:8),
+            detail.leadingAnchor.constraint(equalTo:title.leadingAnchor),detail.trailingAnchor.constraint(equalTo:title.trailingAnchor),detail.topAnchor.constraint(equalTo:title.bottomAnchor,constant:3)
+        ])
+        addGestureRecognizer(NSClickGestureRecognizer(target:self,action:#selector(clicked)))
+    }
+    required init?(coder:NSCoder) {fatalError()}
+    func update(tab:PreviewTab,offset:Int,selected:Bool,image:NSImage?) {
+        self.offset=offset
+        layer?.backgroundColor=selected ? NSColor.controlAccentColor.withAlphaComponent(0.16).cgColor : NSColor.controlBackgroundColor.withAlphaComponent(0.18).cgColor
+        layer?.borderWidth=selected ? 2.5 : 0.5
+        layer?.borderColor=(selected ? NSColor.controlAccentColor : NSColor.separatorColor.withAlphaComponent(0.4)).cgColor
+        if let image {picture.image=image;picture.contentTintColor=nil}
+        else {picture.image=placeholder;picture.contentTintColor = .tertiaryLabelColor}
+        title.stringValue=tab.label;title.font = .systemFont(ofSize:12,weight:selected ? .semibold : .medium);title.toolTip=tab.label
+        detail.stringValue=image == nil ? "\(tab.domain) · 待预览" : tab.domain
+    }
+    @objc private func clicked() {onChoose(offset)}
 }
